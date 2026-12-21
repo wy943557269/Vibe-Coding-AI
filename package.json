@@ -1,0 +1,33 @@
+{
+  "name": "novel-ai",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "dev:api": "tsx watch server/index.ts",
+    "dev:all": "concurrently -k -n web,api -c cyan,magenta \"vite\" \"tsx watch server/index.ts\"",
+    "build": "vue-tsc -b && vite build",
+    "start": "tsx server/index.ts",
+    "preview": "vite preview"
+  },
+  "dependencies": {
+    "better-sqlite3": "^12.11.1",
+    "express": "^5.3.0",
+    "pinia": "^3.0.4",
+    "vue": "^3.5.47",
+    "vue-router": "^4.6.5"
+  },
+  "devDependencies": {
+    "@types/better-sqlite3": "^7.6.13",
+    "@types/express": "^5.0.6",
+    "@types/node": "^26.6.12",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "@vue/tsconfig": "^0.9.1",
+    "concurrently": "^10.1.0",
+    "tsx": "^4.23.16",
+    "typescript": "~6.0.3",
+    "vite": "^8.4.3",
+    "vue-tsc": "^3.4.1"
+  }
+}
