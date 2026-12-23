@@ -67,11 +67,34 @@ export interface ChapterDigest {
 export interface AiRequestContext {
   action: AiAction
   instruction: string
-  novel: Pick<Novel, 'title' | 'genre' | 'premise' | 'worldview' | 'outline' | 'characters'>
+  novel: Pick<Novel, 'title' | 'genre' | 'premise' | 'worldview' | 'outline' | 'outlineVolumes' | 'characters'>
   chapterTitle: string
   chapterGoal: string
   chapterOutline: ChapterOutlineDigest | null
   previousSummaries: ChapterDigest[]
   content: string
   selection: string
+}
+
+export type AiConfigSource = 'database' | 'env' | 'none'
+
+/** openai：OpenAI 兼容接口；gemini-web：自动打开本机已登录的 Gemini 网页版生成 */
+export type AiProvider = 'openai' | 'gemini-web'
+
+export interface AiConfigStatus {
+  configured: boolean
+  source: AiConfigSource
+  provider: AiProvider
+  baseUrl: string
+  model: string
+  hasApiKey: boolean
+}
+
+export interface SaveAiSettingsInput {
+  provider?: AiProvider
+  /** provider 为 openai 时必填 */
+  baseUrl?: string
+  /** 已在数据库保存密钥且未更换 baseUrl 时可留空，表示保留原密钥 */
+  apiKey?: string
+  model?: string
 }

@@ -2,7 +2,9 @@
 import { ref } from 'vue'
 import { useNovelStore } from '../stores/novels'
 import type { Novel } from '../types'
+import { formatTags, parseTags } from '../utils/tags'
 import BaseModal from './BaseModal.vue'
+import TagEditor from './TagEditor.vue'
 
 const props = defineProps<{
   novel: Novel
@@ -13,10 +15,11 @@ const emit = defineEmits<{
 }>()
 
 const store = useNovelStore()
+const tagEditorRef = ref<InstanceType<typeof TagEditor> | null>(null)
 
 const draft = ref({
   title: props.novel.title,
-  genre: props.novel.genre,
+  tags: parseTags(props.novel.genre),
   premise: props.novel.premise,
   worldview: props.novel.worldview,
   characters: props.novel.characters.map((character) => ({ ...character })),
@@ -36,12 +39,13 @@ const saveError = ref('')
 async function save() {
   const title = draft.value.title.trim()
   if (!title || saving.value) return
+  if (tagEditorRef.value && !tagEditorRef.value.commitPending()) return
   saving.value = true
   saveError.value = ''
   try {
     await store.updateNovelMeta(props.novel.id, {
       title,
-      genre: draft.value.genre.trim(),
+      genre: formatTags(draft.value.tags),
       premise: draft.value.premise.trim(),
       worldview: draft.value.worldview.trim(),
       characters: draft.value.characters
@@ -69,10 +73,10 @@ async function save() {
       <input v-model="draft.title" class="input" type="text" placeholder="作品名称" />
     </label>
 
-    <label class="field">
-      <span class="field-label">类型 / 题材</span>
-      <input v-model="draft.genre" class="input" type="text" placeholder="例如：悬疑 · 都市奇幻" />
-    </label>
+    <div class="field">
+      <span class="field-label">类型 / 标签</span>
+      <TagEditor ref="tagEditorRef" v-model="draft.tags" :disabled="saving" />
+    </div>
 
     <label class="field">
       <span class="field-label">故事简介</span>

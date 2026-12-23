@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { streamAi } from '../services/ai'
+import { AiNotConfiguredError, streamAi } from '../services/ai'
 import { useAiConfigStore } from '../stores/aiConfig'
 import type { AiAction, AiRequestContext, Chapter, Novel } from '../types'
 import { countWords } from '../utils/format'
@@ -34,11 +34,27 @@ const instruction = ref('')
 const output = ref('')
 const status = ref<'idle' | 'running' | 'done' | 'error'>('idle')
 const errorMessage = ref('')
+const progressText = ref('')
 const copied = ref(false)
 const showSettings = ref(false)
 const outputRef = ref<HTMLPreElement | null>(null)
 
 let controller: AbortController | null = null
+
+const badgeLabel = computed(() => {
+  if (aiConfigStore.loading && !aiConfigStore.loaded) return '读取配置…'
+  if (aiConfigStore.loadError) return '配置加载失败'
+  if (aiConfigStore.configured && aiConfigStore.status?.model) return aiConfigStore.status.model
+  return '未配置模型'
+})
+
+const badgeTitle = computed(() => {
+  if (aiConfigStore.loadError) return `配置读取失败：${aiConfigStore.loadError}，点击打开设置`
+  if (aiConfigStore.configured) return '点击修改 AI 模型配置'
+  return '尚未配置 AI 模型，点击立即配置'
+})
+
+const showUnconfiguredGuide = computed(() => aiConfigStore.loaded && !aiConfigStore.configured)
 
 const actionHint = computed(() => actionOptions.find((item) => item.value === action.value)?.hint ?? '')
 
@@ -58,9 +74,11 @@ const contextSummary = computed(() => {
   const parts: string[] = []
   if (props.novel.premise || props.novel.worldview) parts.push('作品设定')
   if (props.novel.outline.trim()) parts.push('总纲')
+  const outlineItemCount = props.novel.outlineVolumes.reduce((total, volume) => total + volume.items.length, 0)
+  if (outlineItemCount) parts.push(`分卷章纲 ${outlineItemCount} 节`)
   if (props.novel.characters.length) parts.push(`${props.novel.characters.length} 个角色`)
   if (previousSummaries.value.length) parts.push(`前情提要 ${previousSummaries.value.length} 条`)
-  if (chapterOutline.value) parts.push('章纲')
+  if (chapterOutline.value) parts.push('本章章纲')
   if (props.chapter.goal.trim()) parts.push('本章目标')
   if (props.chapter.content.trim()) parts.push('正文末尾')
   if (props.selection.trim()) parts.push('选中片段')
@@ -85,7 +103,14 @@ const instructionPlaceholder = computed(() => {
   return ''
 })
 
-const canGenerate = computed(() => !(action.value === 'custom' && !instruction.value.trim()))
+const canGenerate = computed(() => {
+  if (action.value === 'custom' && !instruction.value.trim()) return false
+  return true
+})
+
+function openSettings() {
+  showSettings.value = true
+}
 
 watch(output, async () => {
   await nextTick()
@@ -104,12 +129,33 @@ watch(
   },
 )
 
+watch(
+  () => aiConfigStore.configured,
+  (isConfigured) => {
+    if (isConfigured && status.value === 'error' && errorMessage.value.includes('尚未配置 AI 模型')) {
+      status.value = 'idle'
+      errorMessage.value = ''
+    }
+  },
+)
+
 async function generate() {
   if (status.value === 'running' || !canGenerate.value) return
+  if (!aiConfigStore.loaded) {
+    await aiConfigStore.load()
+  }
+  if (!aiConfigStore.configured) {
+    status.value = 'error'
+    errorMessage.value = '尚未配置 AI 模型，请先完成设置。'
+    showSettings.value = true
+    return
+  }
+
   controller?.abort()
   controller = new AbortController()
   output.value = ''
   errorMessage.value = ''
+  progressText.value = ''
   lastAction.value = action.value
   status.value = 'running'
 
@@ -122,6 +168,7 @@ async function generate() {
       premise: props.novel.premise,
       worldview: props.novel.worldview,
       outline: props.novel.outline,
+      outlineVolumes: props.novel.outlineVolumes,
       characters: props.novel.characters,
     },
     chapterTitle: props.chapter.title,
@@ -133,7 +180,12 @@ async function generate() {
   }
 
   try {
-    for await (const piece of streamAi(ctx, { signal: controller.signal, config: aiConfigStore.config })) {
+    for await (const piece of streamAi(ctx, {
+      signal: controller.signal,
+      onStatus: (text) => {
+        progressText.value = text
+      },
+    })) {
       output.value += piece
     }
     if (output.value.trim()) {
@@ -145,12 +197,18 @@ async function generate() {
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') {
       status.value = output.value.trim() ? 'done' : 'idle'
+    } else if (error instanceof AiNotConfiguredError) {
+      status.value = 'error'
+      errorMessage.value = error.message
+      void aiConfigStore.load(true)
+      showSettings.value = true
     } else {
       status.value = 'error'
       errorMessage.value = error instanceof Error ? error.message : '生成失败，请稍后重试。'
     }
   } finally {
     controller = null
+    progressText.value = ''
   }
 }
 
@@ -186,6 +244,8 @@ onMounted(() => {
 })
 
 onUnmounted(() => controller?.abort())
+
+defineExpose({ openSettings })
 </script>
 
 <template>
@@ -194,13 +254,27 @@ onUnmounted(() => controller?.abort())
       <h2>AI 写作助手</h2>
       <button
         class="ai-badge"
+        :class="{ unconfigured: !aiConfigStore.configured && aiConfigStore.loaded }"
         type="button"
-        :title="aiConfigStore.config ? '点击修改模型配置' : '未配置模型，点击设置或继续使用本地模拟'"
-        @click="showSettings = true"
+        :title="badgeTitle"
+        @click="openSettings"
       >
-        {{ aiConfigStore.config ? aiConfigStore.config.model : '本地模拟' }}
+        {{ badgeLabel }}
       </button>
     </header>
+
+    <div v-if="aiConfigStore.loadError" class="ai-banner error">
+      <p>读取模型配置失败：{{ aiConfigStore.loadError }}</p>
+      <div class="ai-banner-actions">
+        <button class="btn btn-sm" type="button" @click="aiConfigStore.load(true)">重试</button>
+        <button class="btn btn-primary btn-sm" type="button" @click="openSettings">手动配置</button>
+      </div>
+    </div>
+
+    <div v-else-if="showUnconfiguredGuide" class="ai-banner">
+      <p>尚未配置 AI 模型，已停用本地示例生成。可配置 OpenAI 兼容接口，或选择「Gemini 网页版」自动打开已登录的 Gemini 生成。</p>
+      <button class="btn btn-primary btn-sm" type="button" @click="openSettings">配置 AI 模型</button>
+    </div>
 
     <div class="ai-actions">
       <button
@@ -229,17 +303,26 @@ onUnmounted(() => controller?.abort())
     />
 
     <div class="ai-generate-row">
-      <button v-if="status !== 'running'" class="btn btn-primary" type="button" :disabled="!canGenerate" @click="generate">
-        {{ output ? '重新生成' : '开始生成' }}
+      <button
+        v-if="status !== 'running'"
+        class="btn btn-primary"
+        type="button"
+        :disabled="!canGenerate"
+        @click="generate"
+      >
+        {{ showUnconfiguredGuide ? '去配置模型' : output ? '重新生成' : '开始生成' }}
       </button>
       <button v-else class="btn" type="button" @click="stop">停止生成</button>
-      <span v-if="status === 'running'" class="ai-status">生成中…</span>
+      <span v-if="status === 'running'" class="ai-status" :title="progressText">{{ progressText || '生成中…' }}</span>
       <span v-else-if="status === 'done'" class="ai-status done">已生成 {{ countWords(output) }} 字</span>
-      <span v-else-if="status === 'error'" class="ai-status error">{{ errorMessage }}</span>
+      <span v-else-if="status === 'error'" class="ai-status error" :title="errorMessage">{{ errorMessage }}</span>
     </div>
 
     <div class="ai-output">
       <pre v-if="output" ref="outputRef" class="ai-output-text">{{ output }}</pre>
+      <p v-else-if="showUnconfiguredGuide" class="ai-output-empty">
+        请先点击上方「配置 AI 模型」选择生成方式：可填写 OpenAI 兼容接口，或选择「Gemini 网页版」自动打开已登录的 Gemini。
+      </p>
       <p v-else class="ai-output-empty">选择上方能力并点击「开始生成」，结果会实时显示在这里。</p>
     </div>
 
@@ -306,12 +389,47 @@ onUnmounted(() => controller?.abort())
   color: var(--text-muted);
   font-size: 11px;
   cursor: pointer;
-  transition: border-color 0.15s, color 0.15s;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 
 .ai-badge:hover {
   border-color: var(--accent);
   color: var(--accent-strong);
+}
+
+.ai-badge.unconfigured {
+  border-color: var(--danger);
+  background: rgba(176, 69, 47, 0.08);
+  color: var(--danger);
+}
+
+.ai-banner {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.ai-banner.error {
+  border-color: var(--danger);
+  background: rgba(176, 69, 47, 0.08);
+}
+
+.ai-banner-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn-sm {
+  padding: 5px 10px;
+  font-size: 12px;
 }
 
 .ai-actions {
@@ -409,6 +527,7 @@ onUnmounted(() => controller?.abort())
 .ai-output-empty {
   color: var(--text-muted);
   font-size: 12px;
+  line-height: 1.7;
 }
 
 .ai-footer {

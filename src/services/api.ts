@@ -1,12 +1,21 @@
-import type { Chapter, Character, Novel, OutlineVolume } from '../types'
+import type {
+  AiConfigStatus,
+  Chapter,
+  Character,
+  Novel,
+  OutlineVolume,
+  SaveAiSettingsInput,
+} from '../types'
 
 export class ApiError extends Error {
   status: number
+  code?: string
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, code?: string) {
     super(message)
     this.name = 'ApiError'
     this.status = status
+    this.code = code
   }
 }
 
@@ -25,13 +34,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     let message = `请求失败（${response.status}）`
+    let code: string | undefined
     try {
-      const data = (await response.json()) as { error?: string }
+      const data = (await response.json()) as { error?: string; code?: string }
       if (data.error) message = data.error
+      if (data.code) code = data.code
     } catch {
       // 响应不是 JSON 时使用默认提示
     }
-    throw new ApiError(message, response.status)
+    throw new ApiError(message, response.status, code)
   }
   if (response.status === 204) {
     return undefined as T
@@ -60,12 +71,6 @@ export interface ChapterPatchInput {
   content?: string
   goal?: string
   summary?: string
-}
-
-export interface AiSettings {
-  baseUrl: string
-  apiKey: string
-  model: string
 }
 
 function encode(value: string): string {
@@ -98,10 +103,10 @@ export const api = {
   deleteChapter: (novelId: string, chapterId: string) =>
     request<void>(`/novels/${encode(novelId)}/chapters/${encode(chapterId)}`, { method: 'DELETE' }),
 
-  getAiSettings: () => request<AiSettings | null>('/settings/ai'),
+  getAiSettings: () => request<AiConfigStatus>('/settings/ai'),
 
-  saveAiSettings: (settings: AiSettings) =>
-    request<AiSettings>('/settings/ai', { method: 'PUT', body: JSON.stringify(settings) }),
+  saveAiSettings: (settings: SaveAiSettingsInput) =>
+    request<AiConfigStatus>('/settings/ai', { method: 'PUT', body: JSON.stringify(settings) }),
 
-  clearAiSettings: () => request<void>('/settings/ai', { method: 'DELETE' }),
+  clearAiSettings: () => request<AiConfigStatus>('/settings/ai', { method: 'DELETE' }),
 }

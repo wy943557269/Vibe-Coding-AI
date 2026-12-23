@@ -1,27 +1,31 @@
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { api } from '../services/api'
-import { getEnvAiConfig, type AiConfig } from '../services/ai'
+import type { AiConfigStatus, SaveAiSettingsInput } from '../types'
 
 export const useAiConfigStore = defineStore('aiConfig', () => {
-  // 初始先用环境变量兜底，随后从服务端读取已保存的配置
-  const config = ref<AiConfig | null>(getEnvAiConfig())
+  const status = ref<AiConfigStatus | null>(null)
   const loaded = ref(false)
+  const loading = ref(false)
+  const loadError = ref('')
+
+  const configured = computed(() => Boolean(status.value?.configured))
 
   let loadPromise: Promise<void> | null = null
 
-  function load(): Promise<void> {
-    if (loaded.value) return Promise.resolve()
+  function load(force = false): Promise<void> {
+    if (loaded.value && !force) return Promise.resolve()
     if (!loadPromise) {
       loadPromise = (async () => {
+        loading.value = true
+        loadError.value = ''
         try {
-          const stored = await api.getAiSettings()
-          config.value = stored ?? getEnvAiConfig()
-        } catch {
-          // 接口不可用时退回环境变量配置
-          config.value = getEnvAiConfig()
-        } finally {
+          status.value = await api.getAiSettings()
           loaded.value = true
+        } catch (error) {
+          loadError.value = error instanceof Error ? error.message : '读取模型配置失败'
+        } finally {
+          loading.value = false
           loadPromise = null
         }
       })()
@@ -29,14 +33,19 @@ export const useAiConfigStore = defineStore('aiConfig', () => {
     return loadPromise
   }
 
-  async function save(next: AiConfig | null) {
-    if (next) {
-      config.value = await api.saveAiSettings(next)
-    } else {
-      await api.clearAiSettings()
-      config.value = getEnvAiConfig()
-    }
+  async function save(input: SaveAiSettingsInput) {
+    status.value = await api.saveAiSettings(input)
+    loaded.value = true
+    loadError.value = ''
+    return status.value
   }
 
-  return { config, loaded, load, save }
+  async function clear() {
+    status.value = await api.clearAiSettings()
+    loaded.value = true
+    loadError.value = ''
+    return status.value
+  }
+
+  return { status, configured, loaded, loading, loadError, load, save, clear }
 })

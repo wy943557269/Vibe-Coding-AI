@@ -5,6 +5,8 @@ import { useNovelStore } from '../stores/novels'
 import type { Novel, OutlineItem, OutlineVolume } from '../types'
 import { countWords } from '../utils/format'
 import { countOutlineItems } from '../utils/outline'
+import { parseTags } from '../utils/tags'
+import EditTagsModal from './EditTagsModal.vue'
 import RenameNovelModal from './RenameNovelModal.vue'
 
 const props = defineProps<{
@@ -16,10 +18,12 @@ const store = useNovelStore()
 
 const actionError = ref('')
 const showRename = ref(false)
+const showEditTags = ref(false)
 const syncingItemId = ref<string | null>(null)
 const syncedItemId = ref<string | null>(null)
 let syncedTimer: number | null = null
 
+const novelTags = computed(() => parseTags(props.novel.genre))
 const outlineWordCount = computed(() => countWords(props.novel.outline))
 const totalItemCount = computed(() => countOutlineItems(props.novel))
 
@@ -180,7 +184,17 @@ onUnmounted(() => {
             ✎
           </button>
           <span class="badge">大纲</span>
-          <span v-if="novel.genre" class="outline-genre">{{ novel.genre }}</span>
+          <div class="outline-tags">
+            <span v-for="tag in novelTags" :key="tag" class="outline-tag">{{ tag }}</span>
+            <button
+              class="outline-tag-edit"
+              type="button"
+              :title="novelTags.length ? '编辑标签' : '添加标签'"
+              @click="showEditTags = true"
+            >
+              {{ novelTags.length ? '✎' : '+ 标签' }}
+            </button>
+          </div>
         </div>
       </div>
 
@@ -384,6 +398,7 @@ onUnmounted(() => {
     </main>
 
     <RenameNovelModal v-if="showRename" :novel="novel" @close="showRename = false" />
+    <EditTagsModal v-if="showEditTags" :novel="novel" @close="showEditTags = false" />
   </div>
 </template>
 
@@ -453,10 +468,36 @@ onUnmounted(() => {
   font-size: 13px;
 }
 
-.outline-genre {
-  color: var(--text-muted);
-  font-size: 12px;
+.outline-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.outline-tag {
+  padding: 1px 7px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  color: var(--text-secondary);
+  font-size: 11px;
   white-space: nowrap;
+}
+
+.outline-tag-edit {
+  padding: 1px 7px;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.outline-tag-edit:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .outline-header-right {
@@ -762,7 +803,7 @@ onUnmounted(() => {
     justify-content: flex-end;
   }
 
-  .outline-genre {
+  .outline-tags {
     display: none;
   }
 

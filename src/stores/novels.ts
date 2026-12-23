@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import { api, type NovelPatchInput } from '../services/api'
 import type { Chapter, Novel } from '../types'
+import { formatTags } from '../utils/tags'
 
 const LEGACY_STORAGE_KEY = 'novel-ai:data:v1'
 const SAVE_DELAY = 400
@@ -104,6 +105,17 @@ export const useNovelStore = defineStore('novels', () => {
     const existing = getNovel(id)
     if (!existing) return updated
     existing.title = updated.title
+    existing.updatedAt = Math.max(existing.updatedAt, updated.updatedAt)
+    return existing
+  }
+
+  /** 仅更新作品标签（genre），避免覆盖大纲或设定中尚未落盘的本地草稿 */
+  async function updateNovelTags(id: string, tags: string[]): Promise<Novel | undefined> {
+    const genre = formatTags(tags)
+    const updated = await api.updateNovel(id, { genre })
+    const existing = getNovel(id)
+    if (!existing) return updated
+    existing.genre = updated.genre
     existing.updatedAt = Math.max(existing.updatedAt, updated.updatedAt)
     return existing
   }
@@ -294,6 +306,7 @@ export const useNovelStore = defineStore('novels', () => {
     removeNovel,
     updateNovelMeta,
     renameNovel,
+    updateNovelTags,
     queueOutlineSave,
     flushOutlineSave,
     createChapterFromOutline,

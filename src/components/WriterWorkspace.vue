@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { streamAi } from '../services/ai'
+import { AiNotConfiguredError, streamAi } from '../services/ai'
 import { useAiConfigStore } from '../stores/aiConfig'
 import { useNovelStore } from '../stores/novels'
 import type { AiRequestContext, Chapter, Novel } from '../types'
 import { exportNovelAsText } from '../utils/export'
 import { countNovelWords, countWords } from '../utils/format'
 import { findChapterOutline } from '../utils/outline'
+import { parseTags } from '../utils/tags'
 import AiAssistantPanel from './AiAssistantPanel.vue'
+import EditTagsModal from './EditTagsModal.vue'
 import NovelSettingsModal from './NovelSettingsModal.vue'
 import RenameNovelModal from './RenameNovelModal.vue'
 
@@ -42,12 +44,17 @@ function resolveInitialChapterId(): string {
 const activeChapterId = ref(resolveInitialChapterId())
 const showSettings = ref(false)
 const showRename = ref(false)
+const showEditTags = ref(false)
 const showPlan = ref(true)
+const aiPanelRef = ref<InstanceType<typeof AiAssistantPanel> | null>(null)
 const editorRef = ref<HTMLTextAreaElement | null>(null)
 const selection = ref({ start: 0, end: 0 })
 const summaryLoading = ref(false)
 const summaryError = ref('')
+const summaryNeedsConfig = ref(false)
 let summaryController: AbortController | null = null
+
+const novelTags = computed(() => parseTags(props.novel.genre))
 
 const currentChapter = computed<Chapter>(() => {
   const chapters = props.novel.chapters
@@ -191,8 +198,19 @@ function handleUndo() {
 async function generateSummary() {
   const chapter = currentChapter.value
   if (summaryLoading.value || !chapter.content.trim()) return
+  if (!aiConfigStore.loaded) {
+    await aiConfigStore.load()
+  }
+  if (!aiConfigStore.configured) {
+    summaryNeedsConfig.value = true
+    summaryError.value = '尚未配置 AI 模型，请先选择生成方式（Gemini 网页版或 OpenAI 兼容接口）。'
+    aiPanelRef.value?.openSettings()
+    return
+  }
+
   summaryLoading.value = true
   summaryError.value = ''
+  summaryNeedsConfig.value = false
   summaryController = new AbortController()
   const originalSummary = chapter.summary
   chapter.summary = ''
@@ -206,6 +224,7 @@ async function generateSummary() {
       premise: props.novel.premise,
       worldview: props.novel.worldview,
       outline: props.novel.outline,
+      outlineVolumes: props.novel.outlineVolumes,
       characters: props.novel.characters,
     },
     chapterTitle: chapter.title,
@@ -217,13 +236,18 @@ async function generateSummary() {
   }
 
   try {
-    for await (const piece of streamAi(ctx, { signal: summaryController.signal, config: aiConfigStore.config })) {
+    for await (const piece of streamAi(ctx, { signal: summaryController.signal })) {
       chapter.summary += piece
     }
     store.queueChapterSave(props.novel.id, chapter.id)
   } catch (error) {
     chapter.summary = originalSummary
-    if (!(error instanceof DOMException && error.name === 'AbortError')) {
+    if (error instanceof AiNotConfiguredError) {
+      summaryNeedsConfig.value = true
+      summaryError.value = error.message
+      void aiConfigStore.load(true)
+      aiPanelRef.value?.openSettings()
+    } else if (!(error instanceof DOMException && error.name === 'AbortError')) {
       summaryError.value = error instanceof Error ? error.message : '生成摘要失败，请稍后重试。'
     }
   } finally {
@@ -260,7 +284,17 @@ onUnmounted(() => {
             ✎
           </button>
         </div>
-        <span v-if="novel.genre" class="badge">{{ novel.genre }}</span>
+        <div class="novel-tags-row">
+          <span v-for="tag in novelTags" :key="tag" class="badge">{{ tag }}</span>
+          <button
+            class="tag-manage-btn"
+            type="button"
+            :title="novelTags.length ? '添加或修改标签' : '添加标签'"
+            @click="showEditTags = true"
+          >
+            {{ novelTags.length ? '✎ 标签' : '+ 添加标签' }}
+          </button>
+        </div>
       </div>
 
       <div class="chapter-list-header">
@@ -356,7 +390,17 @@ onUnmounted(() => {
             placeholder="一句话概括本章发生了什么，写后续章节时 AI 会自动带入"
             @input="touchCurrentChapter"
           />
-          <p v-if="summaryError" class="plan-error">{{ summaryError }}</p>
+          <p v-if="summaryError" class="plan-error">
+            <span>{{ summaryError }}</span>
+            <button
+              v-if="summaryNeedsConfig"
+              class="plan-error-link"
+              type="button"
+              @click="aiPanelRef?.openSettings()"
+            >
+              前往配置
+            </button>
+          </p>
         </div>
       </section>
 
@@ -382,6 +426,7 @@ onUnmounted(() => {
     </main>
 
     <AiAssistantPanel
+      ref="aiPanelRef"
       :novel="novel"
       :chapter="currentChapter"
       :selection="selectedText"
@@ -390,6 +435,7 @@ onUnmounted(() => {
 
     <NovelSettingsModal v-if="showSettings" :novel="novel" @close="showSettings = false" />
     <RenameNovelModal v-if="showRename" :novel="novel" @close="showRename = false" />
+    <EditTagsModal v-if="showEditTags" :novel="novel" @close="showEditTags = false" />
   </div>
 </template>
 
@@ -455,6 +501,30 @@ onUnmounted(() => {
   width: 24px;
   height: 24px;
   font-size: 13px;
+}
+
+.novel-tags-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.tag-manage-btn {
+  padding: 2px 8px;
+  border: 1px dashed var(--border);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 11px;
+  line-height: 1.6;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s;
+}
+
+.tag-manage-btn:hover {
+  border-color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .chapter-list-header {
@@ -638,8 +708,22 @@ onUnmounted(() => {
 }
 
 .plan-error {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
   color: var(--danger);
   font-size: 12px;
+}
+
+.plan-error-link {
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--accent-strong);
+  font-size: 12px;
+  text-decoration: underline;
+  cursor: pointer;
 }
 
 .editor-textarea {

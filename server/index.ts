@@ -4,12 +4,14 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
+import * as ai from './ai.ts'
+import { proxyGeminiWebStream } from './gemini-web.ts'
 import * as store from './db.ts'
 import type { Character, Novel, OutlineItem, OutlineVolume } from '../src/types/index.ts'
+import { formatTags, parseTags } from '../src/utils/tags.ts'
 
 const currentDir = path.dirname(fileURLToPath(import.meta.url))
 const port = Number(process.env.PORT ?? 3001)
-const aiSettingsKey = 'ai_settings'
 
 const app = express()
 app.use(express.json({ limit: '10mb' }))
@@ -97,7 +99,7 @@ function normalizeImportedNovel(value: unknown, index: number): Novel {
   return {
     id: raw.id,
     title: raw.title,
-    genre: typeof raw.genre === 'string' ? raw.genre : '',
+    genre: typeof raw.genre === 'string' ? formatTags(parseTags(raw.genre)) : '',
     premise: typeof raw.premise === 'string' ? raw.premise : '',
     worldview: typeof raw.worldview === 'string' ? raw.worldview : '',
     outline: typeof raw.outline === 'string' ? raw.outline : '',
@@ -125,7 +127,7 @@ app.post('/api/novels', (req, res) => {
   if (!title) throw new HttpError(400, '作品名称不能为空')
   const novel = store.createNovel({
     title,
-    genre: (optionalString(body.genre, 'genre') ?? '').trim(),
+    genre: formatTags(parseTags(optionalString(body.genre, 'genre') ?? '')),
     premise: (optionalString(body.premise, 'premise') ?? '').trim(),
   })
   res.status(201).json(novel)
@@ -155,7 +157,7 @@ app.patch('/api/novels/:id', (req, res) => {
     patch.title = title.trim()
   }
   const genre = optionalString(body.genre, 'genre')
-  if (genre !== undefined) patch.genre = genre.trim()
+  if (genre !== undefined) patch.genre = formatTags(parseTags(genre))
   const premise = optionalString(body.premise, 'premise')
   if (premise !== undefined) patch.premise = premise.trim()
   const worldview = optionalString(body.worldview, 'worldview')
@@ -207,37 +209,39 @@ app.delete('/api/novels/:id/chapters/:chapterId', (req, res) => {
   res.status(204).end()
 })
 
-// ---------- AI 模型配置 ----------
+// ---------- AI 模型配置与代理 ----------
 
 app.get('/api/settings/ai', (_req, res) => {
-  const raw = store.getSetting(aiSettingsKey)
-  if (!raw) {
-    res.json(null)
-    return
-  }
-  try {
-    res.json(JSON.parse(raw) as unknown)
-  } catch {
-    res.json(null)
-  }
+  res.json(ai.getAiConfigStatus())
 })
 
 app.put('/api/settings/ai', (req, res) => {
-  const body = (req.body ?? {}) as Record<string, unknown>
-  const baseUrl = optionalString(body.baseUrl, 'baseUrl')?.trim()
-  const apiKey = optionalString(body.apiKey, 'apiKey')?.trim()
-  const model = optionalString(body.model, 'model')?.trim()
-  if (!baseUrl || !apiKey || !model) {
-    throw new HttpError(400, 'baseUrl、apiKey、model 均不能为空')
-  }
-  const settings = { baseUrl: baseUrl.replace(/\/+$/, ''), apiKey, model }
-  store.setSetting(aiSettingsKey, JSON.stringify(settings))
-  res.json(settings)
+  res.json(ai.saveAiConfig(req.body))
 })
 
 app.delete('/api/settings/ai', (_req, res) => {
-  store.deleteSetting(aiSettingsKey)
-  res.status(204).end()
+  res.json(ai.clearAiConfig())
+})
+
+app.post('/api/ai/stream', async (req, res, next) => {
+  try {
+    const ctx = ai.parseAiRequestContext(req.body)
+    const config = ai.resolveAiConfig()
+    if (!config) {
+      throw new ai.AiProxyError(
+        503,
+        '尚未配置 AI 模型，请先在「AI 模型设置」中选择生成方式。',
+        'AI_NOT_CONFIGURED',
+      )
+    }
+    if (config.provider === 'gemini-web') {
+      await proxyGeminiWebStream(ctx, res)
+    } else {
+      await ai.proxyStreamAi(ctx, res)
+    }
+  } catch (error) {
+    next(error)
+  }
 })
 
 app.use('/api', (_req, res) => {
@@ -260,6 +264,13 @@ if (fs.existsSync(distDir)) {
 app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   if (error instanceof HttpError) {
     res.status(error.status).json({ error: error.message })
+    return
+  }
+  if (error instanceof ai.AiProxyError) {
+    res.status(error.status).json({
+      error: error.message,
+      ...(error.code ? { code: error.code } : {}),
+    })
     return
   }
   const status =

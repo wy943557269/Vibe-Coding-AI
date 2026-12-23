@@ -2,10 +2,13 @@
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import BaseModal from '../components/BaseModal.vue'
+import EditTagsModal from '../components/EditTagsModal.vue'
 import RenameNovelModal from '../components/RenameNovelModal.vue'
+import TagEditor from '../components/TagEditor.vue'
 import { useNovelStore } from '../stores/novels'
 import type { Novel } from '../types'
 import { countNovelWords, formatDate } from '../utils/format'
+import { formatTags, parseTags } from '../utils/tags'
 
 const router = useRouter()
 const store = useNovelStore()
@@ -15,7 +18,9 @@ const creating = ref(false)
 const createError = ref('')
 const deletingId = ref<string | null>(null)
 const renamingNovel = ref<Novel | null>(null)
-const form = ref({ title: '', genre: '', premise: '' })
+const taggingNovel = ref<Novel | null>(null)
+const createTagEditorRef = ref<InstanceType<typeof TagEditor> | null>(null)
+const form = ref<{ title: string; tags: string[]; premise: string }>({ title: '', tags: [], premise: '' })
 
 const sortedNovels = computed(() => [...store.novels].sort((a, b) => b.updatedAt - a.updatedAt))
 
@@ -24,7 +29,7 @@ onMounted(() => {
 })
 
 function openCreate() {
-  form.value = { title: '', genre: '', premise: '' }
+  form.value = { title: '', tags: [], premise: '' }
   createError.value = ''
   showCreate.value = true
 }
@@ -32,10 +37,15 @@ function openCreate() {
 async function submitCreate() {
   const title = form.value.title.trim()
   if (!title || creating.value) return
+  if (createTagEditorRef.value && !createTagEditorRef.value.commitPending()) return
   creating.value = true
   createError.value = ''
   try {
-    const novel = await store.createNovel(form.value)
+    const novel = await store.createNovel({
+      title,
+      genre: formatTags(form.value.tags),
+      premise: form.value.premise.trim(),
+    })
     showCreate.value = false
     router.push({ name: 'writer', params: { id: novel.id } })
   } catch (error) {
@@ -59,6 +69,10 @@ async function handleDelete(id: string, title: string) {
 
 function openRename(novel: Novel) {
   renamingNovel.value = novel
+}
+
+function openTags(novel: Novel) {
+  taggingNovel.value = novel
 }
 </script>
 
@@ -99,7 +113,9 @@ function openRename(novel: Novel) {
             @click="router.push({ name: 'writer', params: { id: novel.id } })"
           >
             <span class="novel-title">{{ novel.title }}</span>
-            <span v-if="novel.genre" class="badge novel-genre">{{ novel.genre }}</span>
+            <div v-if="parseTags(novel.genre).length" class="novel-tags">
+              <span v-for="tag in parseTags(novel.genre)" :key="tag" class="badge novel-genre">{{ tag }}</span>
+            </div>
             <p class="novel-premise">{{ novel.premise || '还没有填写作品简介。' }}</p>
             <div class="novel-stats">
               <span>{{ novel.chapters.length }} 章</span>
@@ -130,6 +146,13 @@ function openRename(novel: Novel) {
               >
                 重命名
               </button>
+              <button
+                class="btn btn-ghost btn-sm"
+                type="button"
+                @click="openTags(novel)"
+              >
+                标签
+              </button>
             </div>
             <button
               class="btn btn-danger btn-sm"
@@ -156,10 +179,10 @@ function openRename(novel: Novel) {
           <span class="field-label">作品名称</span>
           <input v-model="form.title" class="input" type="text" placeholder="例如：雾港来信" autofocus />
         </label>
-        <label class="field">
-          <span class="field-label">类型 / 题材（可选）</span>
-          <input v-model="form.genre" class="input" type="text" placeholder="例如：悬疑 · 都市奇幻" />
-        </label>
+        <div class="field">
+          <span class="field-label">类型 / 标签（可选）</span>
+          <TagEditor ref="createTagEditorRef" v-model="form.tags" :disabled="creating" />
+        </div>
         <label class="field">
           <span class="field-label">故事简介 / 核心设定（可选）</span>
           <textarea
@@ -188,6 +211,12 @@ function openRename(novel: Novel) {
       v-if="renamingNovel"
       :novel="renamingNovel"
       @close="renamingNovel = null"
+    />
+
+    <EditTagsModal
+      v-if="taggingNovel"
+      :novel="taggingNovel"
+      @close="taggingNovel = null"
     />
   </div>
 </template>
@@ -303,6 +332,12 @@ function openRename(novel: Novel) {
   font-size: 18px;
   font-weight: 700;
   color: var(--text);
+}
+
+.novel-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
 .novel-premise {
